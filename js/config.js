@@ -1,4 +1,4 @@
-/* Connection presets of a hosted web version. Empty in the repository and in the release
- * file; the GitHub Pages workflow (.github/workflows/pages.yml) writes this file from the
- * repository secrets before building. Values typed on a device always take precedence. */
-globalThis.GRADEBOOK_CONFIG=globalThis.GRADEBOOK_CONFIG||{};
+/* Public Supabase settings for GitHub Pages. Local HTML keeps its own settings. */
+if(location.hostname==='meshcheryakovaa.github.io'&&/^\/gradebook(?:\/|$)/.test(location.pathname)){
+  globalThis.GRADEBOOK_CONFIG=globalThis.GRADEBOOK_CONFIG||{"webLogin": true, "supabaseUrl": "https://chzdsaqvzptfbdwgxrqv.supabase.co", "supabasePublishableKey": "sb_publishable_h-Wrzoab-y04xj0LR6Fbyg_gEfovPwo"};
+}
