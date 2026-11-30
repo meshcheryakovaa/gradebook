@@ -1,7 +1,10 @@
 /* The hosted app uses a per-user Supabase session, separate from standalone credentials. */
 const WEB_AUTH_KEY='gradebook_web_auth';
-const WEB_LOGIN=globalThis.GRADEBOOK_CONFIG?.webLogin===true||
+const HOSTED_GRADEBOOK=globalThis.GRADEBOOK_CONFIG?.webLogin===true||
   (location.hostname==='meshcheryakovaa.github.io'&&/^\/gradebook(?:\/|$)/.test(location.pathname));
+const GRADEBOOK_LOGIN_PARAM='login';
+const HOSTED_TEAM_LOGIN=HOSTED_GRADEBOOK&&new URLSearchParams(location.search).get(GRADEBOOK_LOGIN_PARAM)==='gradebook';
+const WEB_LOGIN=HOSTED_GRADEBOOK&&!HOSTED_TEAM_LOGIN;
 let webAuth=null,webRefresh=null;
 
 function webReadAuth(){

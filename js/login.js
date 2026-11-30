@@ -5,8 +5,8 @@
  *   account saved on this device by an earlier online sign-in; edits stay in this browser
  *   and go to the chosen storage once it is reachable (an account moves there with them).
  * Passwords are never stored: only the login, journal and storage choice are remembered. */
-const LOGIN_PREFS_KEY='gradebook_login_prefs';
-const LOGIN_SKIP_KEY='gradebook_login_skipped';
+const LOGIN_PREFS_KEY=HOSTED_TEAM_LOGIN?'gradebook_team_login_prefs':'gradebook_login_prefs';
+const LOGIN_SKIP_KEY=HOSTED_TEAM_LOGIN?'gradebook_team_login_skipped':'gradebook_login_skipped';
 let loginOffline=false,loginRegistering=false,loginBusy=false;
 
 function loginEl(id){return document.getElementById(id);}
@@ -281,6 +281,14 @@ window.addEventListener('offline',()=>{
 
 let loginSkipped=false;
 try{loginSkipped=sessionStorage.getItem(LOGIN_SKIP_KEY)==='1';}catch(e){}
+if(HOSTED_GRADEBOOK){
+  const link=loginEl('loginSwitchMethod'),target=new URL(location.href);
+  if(WEB_LOGIN)target.searchParams.set(GRADEBOOK_LOGIN_PARAM,'gradebook');
+  else target.searchParams.delete(GRADEBOOK_LOGIN_PARAM);
+  link.href=target.href;
+  link.textContent=WEB_LOGIN?'Войти по логину GradeBook':'Войти по электронной почте';
+  link.hidden=false;
+}
 if(WEB_LOGIN){
   for(const selector of ['.login-tabs','.login-note','#loginNameField','.login-journal',
     '.login-storage','#loginOfflineFallback','.login-links']){
