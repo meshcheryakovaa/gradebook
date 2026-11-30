@@ -2,7 +2,7 @@
 // Overridable only by the integration test, which works in its own temporary folder.
 const V14_ROOT=globalThis.GRADEBOOK_V14_ROOT||'app:/gradebook-v14';
 const V14_CACHE='gradebook_v14_accounts';
-const V14_SESSION=HOSTED_TEAM_LOGIN?'gradebook_team_session':'gradebook_v14_session';
+const V14_SESSION='gradebook_v14_session';
 let v14Session=null,v14Replica=null,v14Baseline=null,v14Revision=0,v14NetworkBusy=false;
 let v14LastError='',v14Waiting=0,V14_RELIST_MS=1500;
 const V14_THEME_KEY=JSON.stringify(['settings','settings','theme']);

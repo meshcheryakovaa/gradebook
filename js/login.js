@@ -5,8 +5,8 @@
  *   account saved on this device by an earlier online sign-in; edits stay in this browser
  *   and go to the chosen storage once it is reachable (an account moves there with them).
  * Passwords are never stored: only the login, journal and storage choice are remembered. */
-const LOGIN_PREFS_KEY=HOSTED_TEAM_LOGIN?'gradebook_team_login_prefs':'gradebook_login_prefs';
-const LOGIN_SKIP_KEY=HOSTED_TEAM_LOGIN?'gradebook_team_login_skipped':'gradebook_login_skipped';
+const LOGIN_PREFS_KEY='gradebook_login_prefs';
+const LOGIN_SKIP_KEY='gradebook_login_skipped';
 let loginOffline=false,loginRegistering=false,loginBusy=false;
 
 function loginEl(id){return document.getElementById(id);}
@@ -194,22 +194,23 @@ async function loginSubmit(event){
 }
 
 async function webLoginSubmit(){
-  const emailField=loginEl('loginUser'),passwordField=loginEl('loginPassword');
-  const email=emailField.value.trim().toLowerCase(),password=passwordField.value;
+  const input=loginEl('loginUser').value.trim();
+  const password=loginEl('loginPassword').value;
   const error=loginEl('loginError'),button=loginEl('loginSubmit');
   error.textContent='';
-  if(!email||!emailField.validity.valid){error.textContent='Введите электронную почту.';return;}
+  if(!input){error.textContent='Введите логин GradeBook или электронную почту.';return;}
   if(!password){error.textContent='Введите пароль.';return;}
   loginBusy=true;button.disabled=true;button.textContent='Вход…';
   try{
-    await webSignIn(email,password);
+    const login=input.includes('@')?input.toLowerCase():v14LoginName(input);
+    await webSignIn(login,password);
     const profile=await webRpc('profile');
     const mode=profile.sharedJournal===null?'private':'shared';
     const label=profile.sharedJournal;
     const workspace=await v14Digest(mode==='private'?'private:'+profile.id:'shared:'+label);
     if(workspace!==profile.workspace)throw Error('Не удалось определить назначенный журнал.');
-    await v14Activate({id:profile.id,name:profile.name,login:email},mode,label);
-    saveLoginPrefs({login:email});
+    await v14Activate({id:profile.id,name:profile.name,login},mode,label);
+    saveLoginPrefs({login});
     scheduleYandexAutoPush();
   }catch(e){
     webClearAuth();
@@ -232,7 +233,11 @@ v14Logout=function(...args){
   if(WEB_LOGIN){
     const session=webAuth;
     webClearAuth();
-    if(session)webRequest('/auth/v1/logout?scope=local',{},session.access_token).catch(()=>{});
+    if(session){
+      const request=session.gradebook?webRequest(GRADEBOOK_SESSION_PATH,{action:'logout'},session.access_token):
+        webRequest('/auth/v1/logout?scope=local',{},session.access_token);
+      request.catch(()=>{});
+    }
   }
   showLoginPage();
   return result;
@@ -281,22 +286,13 @@ window.addEventListener('offline',()=>{
 
 let loginSkipped=false;
 try{loginSkipped=sessionStorage.getItem(LOGIN_SKIP_KEY)==='1';}catch(e){}
-if(HOSTED_GRADEBOOK){
-  const link=loginEl('loginSwitchMethod'),target=new URL(location.href);
-  if(WEB_LOGIN)target.searchParams.set(GRADEBOOK_LOGIN_PARAM,'gradebook');
-  else target.searchParams.delete(GRADEBOOK_LOGIN_PARAM);
-  link.href=target.href;
-  link.textContent=WEB_LOGIN?'Войти по логину GradeBook':'Войти по электронной почте';
-  link.hidden=false;
-}
 if(WEB_LOGIN){
   for(const selector of ['.login-tabs','.login-note','#loginNameField','.login-journal',
     '.login-storage','#loginOfflineFallback','.login-links']){
     loginEl('loginForm').querySelector(selector).hidden=true;
   }
-  loginEl('loginUser').type='email';
   loginEl('loginUser').required=true;
   loginEl('loginPassword').required=true;
-  loginEl('loginForm').querySelector('label[for="loginUser"]').textContent='Электронная почта';
+  loginEl('loginForm').querySelector('label[for="loginUser"]').textContent='Логин GradeBook или электронная почта';
   if(!v14Session)showLoginPage();
 }else if(!v14Session&&!loginSkipped)showLoginPage();
