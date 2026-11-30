@@ -24,12 +24,12 @@ function disk(){
     return result(404,{});
   }};
 }
-async function app(t,transport,saved,config){
+async function app(t,transport,saved,config,url='https://gradebook.test/'){
   const errors=[],vc=new VirtualConsole();
   vc.on('jsdomError',e=>{if(e.type==='unhandled-exception')errors.push(e.message);});
   const html=fs.readFileSync(path.join(root,'index.html'),'utf8').replace(/<script src="([^"]+)"><\/script>/g,
     (_,file)=>'<script>'+fs.readFileSync(path.join(root,file),'utf8').replaceAll('</script','<\\/script')+'</script>');
-  const dom=new JSDOM(html,{url:'https://gradebook.test/',runScripts:'dangerously',virtualConsole:vc,beforeParse(w){
+  const dom=new JSDOM(html,{url,runScripts:'dangerously',virtualConsole:vc,beforeParse(w){
     Object.defineProperty(w,'crypto',{value:webcrypto});w.TextEncoder=TextEncoder;w.Headers=Headers;
     w.fetch=(...args)=>transport.fetch(...args);w.scrollTo=()=>{};w.confirm=()=>true;w.alert=m=>errors.push('alert: '+m);
     w.requestAnimationFrame=()=>0;
@@ -146,6 +146,41 @@ test('online sign-in with Supabase checks the database first and registers the a
   a.fill({loginPgTeamKey:TEAM_KEY});await a.submit();
   assert.equal(a.page(),false);
   assert.ok((await database.rows()).some(r=>/\/accounts\/[a-f0-9]{64}\.json$/.test(r.path)));
+});
+
+test('the hosted GradeBook accepts an existing journal login through the team login form',async t=>{
+  const database=await createDatabase();await database.addKey(TEAM_KEY);
+  const local=await app(t,database);
+  local.storage('supabase');
+  local.d.getElementById('loginRegisterToggle').click();
+  local.fill({loginUser:'teacher.one',loginPassword:'a-good-password',loginName:'Учитель',
+    loginPgUrl:database.url,loginPgApiKey:database.apiKey,loginPgTeamKey:TEAM_KEY});
+  await local.submit();
+  assert.equal(local.error(),'');
+
+  const config={webLogin:true,supabaseUrl:database.url,supabasePublishableKey:database.apiKey};
+  const email=await app(t,database,null,config);
+  const switchMethod=email.d.getElementById('loginSwitchMethod');
+  assert.equal(switchMethod.hidden,false);
+  assert.equal(email.d.getElementById('loginUser').type,'email');
+
+  const team=await app(t,database,null,config,switchMethod.href);
+  assert.equal(team.d.getElementById('loginUser').type,'text');
+  assert.equal(team.d.getElementById('loginRegisterToggle').hidden,false);
+  assert.equal(team.d.getElementById('loginStorageDetails').open,true);
+  team.fill({loginUser:'teacher.one',loginPassword:'a-good-password'});
+  await team.submit();
+  assert.match(team.error(),/Ключ команды/);
+  team.fill({loginPgTeamKey:TEAM_KEY});
+  await team.submit();
+  assert.equal(team.error(),'');
+  assert.equal(team.page(),false);
+  assert.equal(team.run('v14Session.workspace'),local.run('v14Session.workspace'));
+
+  const emailAgain=await app(t,database,team.saved(),config,team.d.getElementById('loginSwitchMethod').href);
+  assert.equal(emailAgain.page(),true);
+  assert.equal(emailAgain.d.getElementById('loginUser').value,'');
+  assert.equal(emailAgain.d.getElementById('loginUser').type,'email');
 });
 
 test('the page can be skipped for the local journal and reopened from «Аккаунты»',async t=>{
