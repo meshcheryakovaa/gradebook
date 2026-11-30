@@ -1,17 +1,15 @@
 /* The hosted app uses a per-user Supabase session, separate from standalone credentials. */
 const WEB_AUTH_KEY='gradebook_web_auth';
-const HOSTED_GRADEBOOK=globalThis.GRADEBOOK_CONFIG?.webLogin===true||
+const WEB_LOGIN=globalThis.GRADEBOOK_CONFIG?.webLogin===true||
   (location.hostname==='meshcheryakovaa.github.io'&&/^\/gradebook(?:\/|$)/.test(location.pathname));
-const GRADEBOOK_LOGIN_PARAM='login';
-const HOSTED_TEAM_LOGIN=HOSTED_GRADEBOOK&&new URLSearchParams(location.search).get(GRADEBOOK_LOGIN_PARAM)==='gradebook';
-const WEB_LOGIN=HOSTED_GRADEBOOK&&!HOSTED_TEAM_LOGIN;
 let webAuth=null,webRefresh=null;
 
 function webReadAuth(){
   try{
     const saved=JSON.parse(sessionStorage.getItem(WEB_AUTH_KEY)||'null');
-    if(typeof saved?.access_token==='string'&&typeof saved.refresh_token==='string'&&
-      typeof saved.email==='string'&&Number.isFinite(saved.expiresAt))return saved;
+    if(typeof saved?.access_token==='string'&&(saved.gradebook===true||typeof saved.refresh_token==='string')&&
+      typeof saved.email==='string'&&Number.isFinite(saved.expiresAt)&&
+      (saved.gradebook!==true||saved.expiresAt>Date.now()))return saved;
   }catch(e){}
   return null;
 }
@@ -44,20 +42,34 @@ function webSaveAuth(data,email){
     expiresAt:Date.now()+data.expires_in*1000,email};
   sessionStorage.setItem(WEB_AUTH_KEY,JSON.stringify(session));webAuth=session;
 }
-async function webSignIn(email,password){
+const GRADEBOOK_SESSION_PATH='/functions/v1/gradebook-session';
+async function webSignIn(login,password){
+  if(!login.includes('@')){
+    const data=await webRequest(GRADEBOOK_SESSION_PATH,{action:'login',login,password});
+    if(typeof data?.token!=='string'||!Number.isFinite(data.expiresAt))
+      throw Error('Сервер не вернул сеанс входа.');
+    webAuth={gradebook:true,access_token:data.token,expiresAt:data.expiresAt,email:login};
+    sessionStorage.setItem(WEB_AUTH_KEY,JSON.stringify(webAuth));
+    return;
+  }
+
   let data;
-  try{data=await webRequest('/auth/v1/token?grant_type=password',{email,password});}
+  try{data=await webRequest('/auth/v1/token?grant_type=password',{email:login,password});}
   catch(e){
     if(e.code==='invalid_credentials'||e.code==='email_not_confirmed'||e.status===400)
       throw Error('Проверьте почту, пароль и подтверждение почты.');
     if(e.status===429)throw Error('Слишком много попыток. Повторите вход позже.');
     throw e;
   }
-  webSaveAuth(data,email);
+  webSaveAuth(data,login);
 }
 async function webAccessToken(){
   if(!webAuth)throw Error('Войдите в аккаунт для синхронизации.');
   if(webAuth.expiresAt>Date.now()+30000)return webAuth.access_token;
+  if(webAuth.gradebook){
+    webClearAuth();
+    throw Error('Сеанс истёк. Войдите снова.');
+  }
   if(!webRefresh){
     const current=webAuth;
     webRefresh=(async()=>{
@@ -78,5 +90,8 @@ async function webAccessToken(){
   return webRefresh;
 }
 async function webRpc(action,args={}){
-  return webRequest('/rest/v1/rpc/gradebook_web',{p_action:action,p_args:args},await webAccessToken());
+  const gradebook=webAuth?.gradebook===true;
+  const token=await webAccessToken();
+  if(gradebook)return webRequest(GRADEBOOK_SESSION_PATH,{action,args},token);
+  return webRequest('/rest/v1/rpc/gradebook_web',{p_action:action,p_args:args},token);
 }

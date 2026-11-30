@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const {webcrypto}=require('node:crypto');
+const vm=require('node:vm');
 const {JSDOM,VirtualConsole}=require('jsdom');
 const {createDatabase}=require('./pg-mock.cjs');
 const root=path.join(__dirname,'..');
@@ -148,7 +149,7 @@ test('online sign-in with Supabase checks the database first and registers the a
   assert.ok((await database.rows()).some(r=>/\/accounts\/[a-f0-9]{64}\.json$/.test(r.path)));
 });
 
-test('the hosted GradeBook accepts an existing journal login through the team login form',async t=>{
+test('the hosted form signs in a GradeBook account without storage settings or offline access',async t=>{
   const database=await createDatabase();await database.addKey(TEAM_KEY);
   const local=await app(t,database);
   local.storage('supabase');
@@ -158,29 +159,67 @@ test('the hosted GradeBook accepts an existing journal login through the team lo
   await local.submit();
   assert.equal(local.error(),'');
 
+  const {pg}=database;
+  await pg.exec(`create role service_role nologin;
+    create schema auth;
+    create table auth.users(id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$select null::uuid$$;`);
+  const schema=fs.readFileSync(path.join(root,'supabase/web-auth.sql'),'utf8');
+  await pg.exec(schema);await pg.exec(schema);
+  await pg.exec("insert into gradebook_internal.login_access (login, shared_journal) values ('teacher.one','основной')");
+  await assert.rejects(pg.transaction(async tx=>{
+    await tx.exec('set local role anon');
+    return tx.query("select public.gradebook_login_attempt('teacher.one')");
+  }),/permission denied/);
+
+  let serve;
+  const rpcNames=new Set(['gradebook_login_attempt','gradebook_login_session','gradebook_login_action']);
+  vm.runInNewContext(fs.readFileSync(path.join(root,'supabase/functions/gradebook-session/index.js'),'utf8'),{
+    TextEncoder,Response,crypto:webcrypto,setTimeout,
+    Deno:{env:{get:key=>key==='SUPABASE_URL'?database.url:'test-service-key'},serve:handler=>{serve=handler;}},
+    async fetch(url,options){
+      const name=new URL(url).pathname.split('/').at(-1);
+      assert.ok(rpcNames.has(name));assert.equal(options.headers.apikey,'test-service-key');
+      const args=JSON.parse(options.body);
+      const values=Object.values(args).map(value=>typeof value==='object'?JSON.stringify(value):value);
+      const params=Object.keys(args).map((key,i)=>key+' => $'+(i+1));
+      try{
+        const result=await pg.transaction(async tx=>{
+          await tx.exec('set local role service_role');
+          return tx.query('select public.'+name+'('+params.join(',')+') as value',values);
+        });
+        return Response.json(result.rows[0].value);
+      }catch(error){return Response.json({code:error.code,message:error.message},{status:403});}
+    },
+  });
+  let lastSession;
+  const transport={async fetch(url,options){
+    assert.equal(new URL(url).pathname,'/functions/v1/gradebook-session');
+    assert.equal(options.headers.apikey,database.apiKey);
+    const response=await serve(new Request(url,options));
+    if(JSON.parse(options.body).action==='login'&&response.ok)lastSession=(await response.clone().json()).token;
+    return response;
+  }};
   const config={webLogin:true,supabaseUrl:database.url,supabasePublishableKey:database.apiKey};
-  const email=await app(t,database,null,config);
-  const switchMethod=email.d.getElementById('loginSwitchMethod');
-  assert.equal(switchMethod.hidden,false);
-  assert.equal(email.d.getElementById('loginUser').type,'email');
-
-  const team=await app(t,database,null,config,switchMethod.href);
-  assert.equal(team.d.getElementById('loginUser').type,'text');
-  assert.equal(team.d.getElementById('loginRegisterToggle').hidden,false);
-  assert.equal(team.d.getElementById('loginStorageDetails').open,true);
-  team.fill({loginUser:'teacher.one',loginPassword:'a-good-password'});
-  await team.submit();
-  assert.match(team.error(),/Ключ команды/);
-  team.fill({loginPgTeamKey:TEAM_KEY});
-  await team.submit();
-  assert.equal(team.error(),'');
-  assert.equal(team.page(),false);
-  assert.equal(team.run('v14Session.workspace'),local.run('v14Session.workspace'));
-
-  const emailAgain=await app(t,database,team.saved(),config,team.d.getElementById('loginSwitchMethod').href);
-  assert.equal(emailAgain.page(),true);
-  assert.equal(emailAgain.d.getElementById('loginUser').value,'');
-  assert.equal(emailAgain.d.getElementById('loginUser').type,'email');
+  const web=await app(t,transport,null,config,'https://gradebook.test/?login=gradebook');
+  const visibleInputs=[...web.d.querySelectorAll('#loginForm input')].filter(el=>!el.closest('[hidden]'));
+  assert.deepEqual(visibleInputs.map(el=>el.id),['loginUser','loginPassword']);
+  assert.equal(web.d.getElementById('loginTabOffline').closest('[hidden]').hidden,true);
+  assert.equal(web.d.querySelector('.login-storage').hidden,true);
+  web.fill({loginUser:'teacher.one',loginPassword:'wrong-password'});
+  await web.submit();assert.match(web.error(),/Проверьте логин и пароль/);
+  web.fill({loginPassword:'a-good-password'});
+  await web.submit();
+  assert.equal(web.error(),'');
+  assert.equal(web.page(),false);
+  assert.equal(web.run('v14Session.workspace'),local.run('v14Session.workspace'));
+  assert.equal(web.run('v14Session.user.id'),local.run('v14Session.user.id'));
+  assert.equal(JSON.stringify(web.saved()).includes(TEAM_KEY),false);
+  await assert.rejects(web.w.webRpc('list',{p_folder:'app:/gradebook-v14/workspaces/other'}),/Нет доступа/);
+  await web.w.webRequest('/functions/v1/gradebook-session',{action:'logout'},lastSession);
+  await assert.rejects(web.w.webRpc('profile'),/Сеанс истёк/);
+  for(let i=0;i<6;i++)await pg.query("select public.gradebook_login_attempt('teacher.one')");
+  assert.equal((await pg.query("select public.gradebook_login_attempt('teacher.one') as verifier")).rows[0].verifier,null);
 });
 
 test('the page can be skipped for the local journal and reopened from «Аккаунты»',async t=>{
@@ -250,7 +289,8 @@ test('hosted login shows two fields and scopes sync to the assigned journal',asy
   const database=await createDatabase();
   const {pg}=database;
   const uid='12345678-abcd-4321-babe-123456789abc';
-  await pg.exec(`create schema auth;
+  await pg.exec(`create role service_role nologin;
+    create schema auth;
     create table auth.users(id uuid primary key);
     create function auth.uid() returns uuid language sql stable as $$
       select current_setting('request.jwt.claim.sub',true)::uuid $$;
@@ -291,7 +331,7 @@ test('hosted login shows two fields and scopes sync to the assigned journal',asy
   const config={webLogin:true,supabaseUrl:database.url,supabasePublishableKey:database.apiKey};
   const a=await app(t,transport,null,config);
   const visibleInputs=[...a.d.querySelectorAll('#loginForm input')].filter(el=>!el.closest('[hidden]'));
-  assert.deepEqual(visibleInputs.map(el=>el.type),['email','password']);
+  assert.deepEqual(visibleInputs.map(el=>el.type),['text','password']);
   a.fill({loginUser:'teacher@example.com',loginPassword:'wrong-password'});
   await a.submit();
   assert.match(a.error(),/Проверьте почту/);
