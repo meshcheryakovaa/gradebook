@@ -1,6 +1,6 @@
 function scheduleYandexAutoPush(){
   clearTimeout(yandexAutoTimer);
-  if(!yadisk.autoSync||!cloudConnected()||state.dirty)return;
+  if((!WEB_LOGIN&&!yadisk.autoSync)||!cloudConnected()||state.dirty)return;
 
   yandexAutoTimer=setTimeout(async()=>{
     if(!v14Session)return;
@@ -18,7 +18,7 @@ function scheduleYandexAutoPush(){
 }
 
 window.addEventListener('online',()=>{
-  if(v14Session&&yadisk.autoSync&&cloudConnected()){
+  if(v14Session&&(WEB_LOGIN||yadisk.autoSync)&&cloudConnected()){
     if(yandexSyncBusy)return;
     yandexSyncBusy=true;
     yandexSyncNow(true).catch(e=>console.warn('Yandex sync:',e)).finally(()=>{yandexSyncBusy=false;});
@@ -303,7 +303,7 @@ renderMain();
 // Pull remote edits even when this user has made no local changes: every 30 seconds while
 // the page is visible, and right away when the teacher returns to the tab.
 function autoPull(minAge=0){
-  if(!v14Session||!yadisk.autoSync||!cloudConnected()||!navigator.onLine||
+  if(!v14Session||(!WEB_LOGIN&&!yadisk.autoSync)||!cloudConnected()||!navigator.onLine||
     state.dirty||yandexSyncBusy||v14NetworkBusy||document.querySelector('.journal-cell-input'))return;
   if(minAge&&Date.now()-(yadisk.lastSyncAt||0)<minAge)return;
   yandexSyncBusy=true;
@@ -313,4 +313,4 @@ function autoPull(minAge=0){
 setInterval(()=>{if(document.visibilityState!=='hidden')autoPull();},30000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')autoPull(10000);});
 window.addEventListener('focus',()=>autoPull(10000));
-if(v14Session&&yadisk.autoSync)scheduleYandexAutoPush();
+if(v14Session&&(WEB_LOGIN||yadisk.autoSync))scheduleYandexAutoPush();

@@ -296,7 +296,7 @@ const GradebookYandex={
   }
 };
 // The database, once connected on this device, replaces Yandex Disk for every journal.
-function v14Backend(){return pgConnected()?GradebookPostgres:GradebookYandex;}
+function v14Backend(){return WEB_LOGIN||pgConnected()?GradebookPostgres:GradebookYandex;}
 // Folders exist once created: check each only once per storage while the page is open.
 const v14Folders=new Set();
 async function v14EnsureFolder(path){
@@ -473,7 +473,7 @@ async function v14Sync(silent=false){
     const target=v14Backend().id;
     if((envelope.target||'yandex')!==target){
       // The signed-in account goes along, so that it can sign in on other devices there.
-      const account=(v14Read(V14_CACHE)||{})[v14Session.user.id];
+      const account=WEB_LOGIN?null:(v14Read(V14_CACHE)||{})[v14Session.user.id];
       if(account){
         await v14EnsureFolder(V14_ROOT);await v14EnsureFolder(V14_ROOT+'/accounts');
         await v14WriteImmutable(`${V14_ROOT}/accounts/${account.id}.json`,account);
@@ -621,7 +621,7 @@ window.addEventListener('storage',event=>{
 });
 try{
   const saved=JSON.parse(sessionStorage.getItem(V14_SESSION)||'null');
-  if(saved){
+  if(saved&&(!WEB_LOGIN||webAuth?.email===saved.user.login)){
     const envelope=v14Read(v14Key(saved));
     if(!envelope)throw Error('Локальный журнал аккаунта не найден. Войдите заново.');
     const replica=new GradebookSync.Replica(v14RandomId(),v14Author(saved.user),envelope.events);

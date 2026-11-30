@@ -67,6 +67,11 @@ function loginFillStorageFields(){
   loginEl('loginYaToken').value=yadisk.accessToken||'';
 }
 function loginRender(){
+  if(WEB_LOGIN){
+    loginEl('loginSubtitle').textContent='Вход в журнал';
+    loginEl('loginSubmit').textContent='Войти';
+    return;
+  }
   const online=!loginOffline,register=online&&loginRegistering;
   for(const [id,active] of [['loginTabOnline',online],['loginTabOffline',!online]]){
     loginEl(id).classList.toggle('active',active);loginEl(id).setAttribute('aria-selected',String(active));
@@ -99,7 +104,7 @@ function showLoginPage(){
     loginEl('loginWorkspace').value=prefs.workspace||'основной';
     const storage=loginDefaultStorage();
     document.querySelectorAll('input[name="loginStorage"]').forEach(r=>{r.checked=r.value===storage;});
-    loginFillStorageFields();
+    if(!WEB_LOGIN)loginFillStorageFields();
     loginEl('loginStorageDetails').open=false;
     loginEl('loginError').textContent='';
     loginRegistering=false;
@@ -151,6 +156,7 @@ async function loginCachedAccount(login){
 async function loginSubmit(event){
   event?.preventDefault();
   if(loginBusy)return;
+  if(WEB_LOGIN)return webLoginSubmit();
   const offline=loginOffline,register=!offline&&loginRegistering;
   const login=loginEl('loginUser').value,password=loginEl('loginPassword').value,name=loginEl('loginName').value;
   const mode=loginEl('loginMode').value,workspace=loginEl('loginWorkspace').value,storage=loginStorageChoice();
@@ -187,6 +193,33 @@ async function loginSubmit(event){
   if(ok&&yadisk.autoSync&&navigator.onLine!==false)scheduleYandexAutoPush();
 }
 
+async function webLoginSubmit(){
+  const emailField=loginEl('loginUser'),passwordField=loginEl('loginPassword');
+  const email=emailField.value.trim().toLowerCase(),password=passwordField.value;
+  const error=loginEl('loginError'),button=loginEl('loginSubmit');
+  error.textContent='';
+  if(!email||!emailField.validity.valid){error.textContent='Введите электронную почту.';return;}
+  if(!password){error.textContent='Введите пароль.';return;}
+  loginBusy=true;button.disabled=true;button.textContent='Вход…';
+  try{
+    await webSignIn(email,password);
+    const profile=await webRpc('profile');
+    const mode=profile.sharedJournal===null?'private':'shared';
+    const label=profile.sharedJournal;
+    const workspace=await v14Digest(mode==='private'?'private:'+profile.id:'shared:'+label);
+    if(workspace!==profile.workspace)throw Error('Не удалось определить назначенный журнал.');
+    await v14Activate({id:profile.id,name:profile.name,login:email},mode,label);
+    saveLoginPrefs({login:email});
+    scheduleYandexAutoPush();
+  }catch(e){
+    webClearAuth();
+    error.textContent=e.message||String(e);
+  }finally{
+    loginBusy=false;button.disabled=false;
+    loginRender();
+  }
+}
+
 // Keep the page in step with the rest of the app.
 const loginBaseActivate=v14Activate;
 v14Activate=async function(...args){
@@ -196,13 +229,29 @@ v14Activate=async function(...args){
 const loginBaseLogout=v14Logout;
 v14Logout=function(...args){
   const result=loginBaseLogout(...args);
+  if(WEB_LOGIN){
+    const session=webAuth;
+    webClearAuth();
+    if(session)webRequest('/auth/v1/logout?scope=local',{},session.access_token).catch(()=>{});
+  }
   showLoginPage();
   return result;
 };
 // Signed out, «Аккаунты» and the sync button open the login page instead of the dialog.
 const loginBaseAccountsModal=v14AccountsModal;
 v14AccountsModal=function(...args){
-  if(v14Session)return loginBaseAccountsModal(...args);
+  if(v14Session){
+    if(!WEB_LOGIN)return loginBaseAccountsModal(...args);
+    openModal(`<div class="modal-head"><h3>Аккаунт</h3><button class="btn" id="webAccountClose">Закрыть</button></div>
+      <div class="modal-body"><p>${esc(v14Session.user.login)}</p>
+      <p>Журнал: ${esc(v14Session.label)}</p>
+      <div class="cloud-actions"><button class="btn" id="webConflicts">Спорные изменения</button>
+        <button class="btn" id="webLogout">Выйти</button></div></div>`);
+    loginEl('webAccountClose').onclick=closeModal;
+    loginEl('webConflicts').onclick=v14ConflictsModal;
+    loginEl('webLogout').onclick=()=>{try{v14Logout();closeModal();}catch(e){toast(e.message);}};
+    return;
+  }
   closeModal();showLoginPage();
 };
 document.getElementById('accountsBtn').onclick=()=>v14AccountsModal();
@@ -210,7 +259,7 @@ document.getElementById('accountsBtn').onclick=()=>v14AccountsModal();
 const loginBaseCloseModal=closeModal;
 closeModal=function(...args){
   loginBaseCloseModal(...args);
-  if(!loginEl('loginPage').hidden){loginFillStorageFields();loginRefreshStorage();}
+  if(!WEB_LOGIN&&!loginEl('loginPage').hidden){loginFillStorageFields();loginRefreshStorage();}
 };
 
 loginEl('loginForm').addEventListener('submit',loginSubmit);
@@ -227,9 +276,19 @@ loginEl('loginSkip').onclick=()=>{
   hideLoginPage();toast('Работа без входа: журнал хранится только в этом браузере. Войти можно кнопкой «Аккаунты».');
 };
 window.addEventListener('offline',()=>{
-  if(!loginEl('loginPage').hidden&&!loginBusy&&!loginOffline)loginSetOffline(true);
+  if(!WEB_LOGIN&&!loginEl('loginPage').hidden&&!loginBusy&&!loginOffline)loginSetOffline(true);
 });
 
 let loginSkipped=false;
 try{loginSkipped=sessionStorage.getItem(LOGIN_SKIP_KEY)==='1';}catch(e){}
-if(!v14Session&&!loginSkipped)showLoginPage();
+if(WEB_LOGIN){
+  for(const selector of ['.login-tabs','.login-note','#loginNameField','.login-journal',
+    '.login-storage','#loginOfflineFallback','.login-links']){
+    loginEl('loginForm').querySelector(selector).hidden=true;
+  }
+  loginEl('loginUser').type='email';
+  loginEl('loginUser').required=true;
+  loginEl('loginPassword').required=true;
+  loginEl('loginForm').querySelector('label[for="loginUser"]').textContent='Электронная почта';
+  if(!v14Session)showLoginPage();
+}else if(!v14Session&&!loginSkipped)showLoginPage();

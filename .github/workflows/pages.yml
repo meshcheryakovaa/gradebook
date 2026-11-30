@@ -1,20 +1,9 @@
 name: Web version (GitHub Pages)
 
-# Publishes the journal as a website with the storage settings taken from the repository
-# secrets, so that teachers only type their login and password:
-#   SUPABASE_DB_URL          - only the project address (https://<ref>.supabase.co) is taken
-#                              from it; the database password never reaches the site;
-#   SUPABASE_PUBLISHABLE_KEY - the public API key of the project (Project Settings -> API Keys);
-#   GRADEBOOK_TEAM_KEY       - the team key;
-#   YANDEX_DISK_TOKEN        - the shared OAuth token of the Disk.
-# SUPABASE_URL, if set, is used instead of the address from SUPABASE_DB_URL.
-# WARNING: everything embedded here is readable by anyone who opens the site, including the
-# team key (access to every journal in the database) and the Disk token.
-# One-time setup: Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
 on:
   push:
     branches: ['main']
-    paths: ['index.html', 'js/**', 'css/**', 'scripts/build_standalone.py', '.github/workflows/pages.yml']
+    paths: ['index.html', 'js/**', 'css/**', 'supabase/web-auth.sql', 'scripts/build_standalone.py', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -34,43 +23,47 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Write storage settings from secrets
+      - name: Prepare public web configuration
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-          GRADEBOOK_TEAM_KEY: ${{ secrets.GRADEBOOK_TEAM_KEY }}
-          YANDEX_DISK_TOKEN: ${{ secrets.YANDEX_DISK_TOKEN }}
         run: |
           python - <<'PY'
-          import json, os, re
+          import base64, json, os, re
           from urllib.parse import urlsplit
-          env = lambda name: os.environ.get(name, '').strip()
-          url = env('SUPABASE_URL')
-          if not url and env('SUPABASE_DB_URL'):
-              # postgresql://postgres.<ref>:<password>@...pooler.supabase.com:5432/postgres
-              # or postgresql://postgres:<password>@db.<ref>.supabase.co:5432/postgres
-              parts = urlsplit(env('SUPABASE_DB_URL'))
-              ref = re.fullmatch(r'postgres\.([a-z0-9]+)', parts.username or '')
-              ref = ref or re.fullmatch(r'db\.([a-z0-9]+)\.supabase\.co', parts.hostname or '')
+
+          url = os.environ.get('SUPABASE_URL', '').strip().rstrip('/')
+          if not url:
+              parts = urlsplit(os.environ.get('SUPABASE_DB_URL', ''))
+              ref = (re.fullmatch(r'postgres\.([a-z0-9]+)', parts.username or '')
+                     or re.fullmatch(r'db\.([a-z0-9]+)\.supabase\.co', parts.hostname or ''))
               if ref:
                   url = f'https://{ref.group(1)}.supabase.co'
-              else:
-                  print('::warning::Could not find the project address in SUPABASE_DB_URL; set SUPABASE_URL.')
-          config = {
-              'supabaseUrl': url,
-              'supabasePublishableKey': env('SUPABASE_PUBLISHABLE_KEY'),
-              'teamKey': env('GRADEBOOK_TEAM_KEY'),
-              'yandexToken': env('YANDEX_DISK_TOKEN'),
-          }
-          config = {k: v for k, v in config.items() if v}
-          if url and 'supabasePublishableKey' not in config:
-              print('::warning::SUPABASE_PUBLISHABLE_KEY is not set: each device will have to enter the publishable key.')
-          text = json.dumps(config, ensure_ascii=False).replace('<', '\\u003c')
+          if not re.fullmatch(r'https://[a-z0-9]+\.supabase\.co', url):
+              raise SystemExit('Set SUPABASE_URL to the HTTPS project address.')
+          key = os.environ.get('SUPABASE_PUBLISHABLE_KEY', '').strip()
+          if not re.fullmatch(r'sb_publishable_[A-Za-z0-9_-]+', key):
+              try:
+                  payload = key.split('.')[1]
+                  claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+                  if claims.get('role') != 'anon' or claims.get('ref') != urlsplit(url).hostname.split('.')[0]:
+                      raise ValueError
+              except (IndexError, ValueError, TypeError):
+                  raise SystemExit('Set SUPABASE_PUBLISHABLE_KEY to a publishable or anon key for this project.')
+          config = dict(webLogin=True, supabaseUrl=url, supabasePublishableKey=key)
           with open('js/config.js', 'w', encoding='utf-8') as f:
-              f.write('globalThis.GRADEBOOK_CONFIG=' + text + ';\n')
-          print('Preset fields:', ', '.join(sorted(config)) or 'none')
+              f.write('globalThis.GRADEBOOK_CONFIG=' + json.dumps(config) + ';\n')
           PY
+      - name: Apply web access rules
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::Set SUPABASE_DB_URL to run the web access migration."
+            exit 1
+          fi
+          psql "$SUPABASE_DB_URL" --single-transaction -v ON_ERROR_STOP=1 -q -f supabase/web-auth.sql
       - name: Build single-file HTML
         run: |
           version=$(python -c 'import re; print(re.search(r"Версия (\d+(?:\.\d+)*) ", open("index.html", encoding="utf-8").read()).group(1))')

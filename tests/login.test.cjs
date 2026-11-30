@@ -210,3 +210,67 @@ test('without a preset publishable key only that field is asked for',async t=>{
   await a.submit();
   assert.equal(a.error(),'');assert.equal(a.page(),false);
 });
+
+test('hosted login shows two fields and scopes sync to the assigned journal',async t=>{
+  const database=await createDatabase();
+  const {pg}=database;
+  const uid='12345678-abcd-4321-babe-123456789abc';
+  await pg.exec(`create schema auth;
+    create table auth.users(id uuid primary key);
+    create function auth.uid() returns uuid language sql stable as $$
+      select current_setting('request.jwt.claim.sub',true)::uuid $$;
+    insert into auth.users values ('${uid}');`);
+  await pg.exec(fs.readFileSync(path.join(root,'supabase/web-auth.sql'),'utf8'));
+  await pg.query("insert into public.gradebook_web_access values ($1, 'Учитель', 'teacher', 'основной')",[uid]);
+  const rpc=(role,action,args={})=>pg.transaction(async tx=>{
+    await tx.exec('set local role '+role);
+    await tx.query("select set_config('request.jwt.claim.sub',$1,true)",[uid]);
+    return (await tx.query('select public.gradebook_web($1,$2::jsonb) as value',[action,JSON.stringify(args)])).rows[0].value;
+  });
+  await assert.rejects(rpc('anon','profile'),/permission denied/);
+  await assert.rejects(rpc('authenticated','get',{p_path:'app:/gradebook-v14/accounts/secret.json'}),/Нет доступа/);
+  const profile=await rpc('authenticated','profile');
+  await assert.rejects(rpc('authenticated','list',{p_folder:'app:/gradebook-v14/workspaces/other'}),/Нет доступа/);
+  const folder='app:/gradebook-v14/workspaces/'+profile.workspace;
+  const packet=folder+'/packet_123.json';
+  const data={schema:'gradebook-v14-packet',workspace:profile.workspace,events:[]};
+  assert.equal(await rpc('authenticated','put',{p_path:packet,p_data:data}),true);
+  assert.equal(await rpc('authenticated','put',{p_path:packet,p_data:data}),false);
+  assert.deepEqual(await rpc('authenticated','get_many',{p_paths:[packet]}),{[packet]:data});
+  assert.deepEqual(await rpc('authenticated','list',{p_folder:folder}),['packet_123.json']);
+
+  const sent=[];
+  const transport={async fetch(input,options){
+    const url=new URL(input);
+    const body=JSON.parse(options.body);
+    sent.push([url.pathname,options.headers,body]);
+    const response=(status,data)=>({ok:status===200,status,json:async()=>data});
+    if(url.pathname==='/auth/v1/token'){
+      return body.password==='valid-password'?
+        response(200,{access_token:'user-token',refresh_token:'refresh',expires_in:3600}):
+        response(400,{error_code:'invalid_credentials'});
+    }
+    if(url.pathname==='/auth/v1/logout')return response(200,{});
+    return response(200,await rpc('authenticated',body.p_action,body.p_args));
+  }};
+  const config={webLogin:true,supabaseUrl:database.url,supabasePublishableKey:database.apiKey};
+  const a=await app(t,transport,null,config);
+  const visibleInputs=[...a.d.querySelectorAll('#loginForm input')].filter(el=>!el.closest('[hidden]'));
+  assert.deepEqual(visibleInputs.map(el=>el.type),['email','password']);
+  a.fill({loginUser:'teacher@example.com',loginPassword:'wrong-password'});
+  await a.submit();
+  assert.match(a.error(),/Проверьте почту/);
+  a.fill({loginPassword:'valid-password'});
+  await a.submit();
+  assert.equal(a.error(),'');
+  assert.equal(a.page(),false);
+  assert.equal(a.run('v14Session.workspace'),profile.workspace);
+  assert.equal(sent.at(-1)[1].Authorization,'Bearer user-token');
+  assert.equal(JSON.stringify(sent).includes('p_key'),false);
+  assert.equal(JSON.stringify(a.saved()).includes('valid-password'),false);
+  const reopened=await app(t,transport,a.saved(),config);
+  assert.equal(reopened.page(),false);
+  a.w.v14Logout();
+  assert.equal(a.page(),true);
+  assert.equal(a.w.sessionStorage.getItem('gradebook_web_auth'),null);
+});

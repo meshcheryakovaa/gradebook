@@ -21,18 +21,18 @@ function loadPgConfig(){
   if(preset.teamKey&&!config.teamKey&&config.url===preset.url)config.teamKey=preset.teamKey;
   return config;
 }
-let pgConfig=loadPgConfig();
+let pgConfig=WEB_LOGIN?{url:GRADEBOOK_PRESET.url,apiKey:GRADEBOOK_PRESET.apiKey,teamKey:'',enabled:true}:loadPgConfig();
 // Which database settings come from the web version and need not be typed in.
 function pgPresetFields(){
   const preset=GRADEBOOK_PRESET,url=!!preset.url&&pgConfig.url===preset.url;
   const project=url&&!!preset.apiKey&&pgConfig.apiKey===preset.apiKey;
   return {url,project,teamKey:url&&!!preset.teamKey&&pgConfig.teamKey===preset.teamKey};
 }
-if(GRADEBOOK_PRESET.yandexToken&&!yadisk.accessToken){yadisk.accessToken=GRADEBOOK_PRESET.yandexToken;}
+if(!WEB_LOGIN&&GRADEBOOK_PRESET.yandexToken&&!yadisk.accessToken){yadisk.accessToken=GRADEBOOK_PRESET.yandexToken;}
 function savePgConfig(){localStorage.setItem(PG_CONFIG_KEY,JSON.stringify(pgConfig));}
-function pgConnected(){return !!(pgConfig.enabled&&pgConfig.url&&pgConfig.apiKey&&pgConfig.teamKey);}
+function pgConnected(){return WEB_LOGIN?!!webAuth:!!(pgConfig.enabled&&pgConfig.url&&pgConfig.apiKey&&pgConfig.teamKey);}
 // Any configured transport: Yandex Disk or the database.
-function cloudConnected(){return pgConnected()||!!yadisk.accessToken;}
+function cloudConnected(){return pgConnected()||(!WEB_LOGIN&&!!yadisk.accessToken);}
 function pgBaseUrl(url=pgConfig.url){
   let base=String(url||'').trim().replace(/\/+$/,'').replace(/\/rest\/v1$/,'');
   if(base&&!/^https?:\/\//i.test(base))base='https://'+base;
@@ -49,6 +49,7 @@ function pgErrorText(status,data){
   return 'База данных: '+(message||'HTTP '+status);
 }
 async function pgRpc(name,args,config=pgConfig){
+  if(WEB_LOGIN)return webRpc(name.slice('gradebook_'.length),args);
   const key=String(config.apiKey||'').trim();
   const headers={'Content-Type':'application/json',Accept:'application/json',apikey:key};
   // Legacy anon keys are JWTs; the new sb_publishable_ keys go only in apikey.
@@ -70,7 +71,7 @@ async function pgRpc(name,args,config=pgConfig){
   }
 }
 const GradebookPostgres={
-  get id(){return 'pg:'+pgBaseUrl();},
+  get id(){return 'pg:'+pgBaseUrl(WEB_LOGIN?GRADEBOOK_PRESET.url:pgConfig.url);},
   async ensureFolder(){},
   async read(path){return pgRpc('gradebook_get',{p_path:path});},
   async readMany(paths){
@@ -110,6 +111,7 @@ function pgTeamKey(){
 }
 function pgKeySql(hash){return `insert into public.gradebook_keys (key_hash, note) values ('${hash}', 'команда');`;}
 function databaseModal(){
+  if(WEB_LOGIN){v14AccountsModal();return;}
   const connected=pgConnected();
   openModal(`<div class="modal-head"><h3>База данных (Supabase Postgres)</h3><button class="btn" id="pgClose">Закрыть</button></div>
     <div class="modal-body">
